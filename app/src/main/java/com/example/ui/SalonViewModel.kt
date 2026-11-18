@@ -7,10 +7,13 @@ import com.example.data.BeautyDevice
 import com.example.data.BeautyProduct
 import com.example.data.DeviceScheduleLog
 import com.example.data.Esthetician
+import com.example.data.InventoryUndoKind
+import com.example.data.InventoryUndoSnapshot
 import com.example.data.MemberProfile
 import com.example.data.PortalMode
 import com.example.data.SalonRepository
 import com.example.data.ServiceItem
+import com.example.data.TimeScheduleUtils
 import com.example.data.UiState
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
@@ -50,6 +53,9 @@ class SalonViewModel(
 
     private val _busyAction = MutableStateFlow(false)
     val busyAction: StateFlow<Boolean> = _busyAction.asStateFlow()
+
+    private val _inventoryUndoStack = MutableStateFlow<List<InventoryUndoSnapshot>>(emptyList())
+    val inventoryUndoStack: StateFlow<List<InventoryUndoSnapshot>> = _inventoryUndoStack.asStateFlow()
 
     val servicesState: StateFlow<UiState<List<ServiceItem>>> =
         repository.observeServices(currentUserId).toUiStateFlow("加载美容项目失败")
@@ -145,6 +151,7 @@ class SalonViewModel(
     fun resetDemoData() {
         runMutation("已重置「爱秀美管家」全套初始项目、美容师、设备与库存数据！") {
             repository.resetDemoWorkspace(currentUserId, userDisplayName)
+                .onSuccess { _inventoryUndoStack.value = emptyList() }
         }
     }
 
@@ -179,6 +186,17 @@ class SalonViewModel(
     fun confirmAppointment(appointment: Appointment) {
         runMutation("已确认「${appointment.memberName} · ${appointment.serviceName}」预约排期！") {
             repository.confirmAppointment(currentUserId, appointment)
+        }
+    }
+
+    fun rescheduleAppointment(
+        appointment: Appointment,
+        newDate: String,
+        newSlot: String,
+        linkedDevice: BeautyDevice?
+    ) {
+        runMutation("已将「${appointment.memberName} · ${appointment.serviceName}」改期至 $newDate $newSlot！") {
+            repository.rescheduleAppointment(currentUserId, appointment, newDate, newSlot, linkedDevice)
         }
     }
 
@@ -252,22 +270,128 @@ class SalonViewModel(
         }
     }
 
+    private fun buildProductSnapshot(
+        product: BeautyProduct,
+        actionTitle: String,
+        detailSummary: String
+    ): InventoryUndoSnapshot = InventoryUndoSnapshot(
+        undoId = "undo_${System.currentTimeMillis()}_${product.id}",
+        kind = InventoryUndoKind.RESTORE_FIELDS,
+        productId = product.id,
+        productName = product.name,
+        unit = product.unit,
+        actionTitle = actionTitle,
+        detailSummary = detailSummary,
+        timeLabel = TimeScheduleUtils.currentClockHm(),
+        prevStockCount = product.stockCount,
+        prevMonthlyLossCount = product.monthlyLossCount,
+        prevMinAlertThreshold = product.minAlertThreshold,
+        prevLogisticsStatus = product.logisticsStatus,
+        prevLogisticsNote = product.logisticsNote
+    )
+
+    private fun pushUndoSnapshot(snapshot: InventoryUndoSnapshot) {
+        _inventoryUndoStack.value = (listOf(snapshot) + _inventoryUndoStack.value).take(20)
+    }
+
     fun dispatchRestock(product: BeautyProduct, qty: Long) {
-        runMutation("已向总仓发起「${product.name}」+${qty}${product.unit} 冷链物流补货！") {
+        val snapshot = buildProductSnapshot(
+            product = product,
+            actionTitle = "发起总仓补货",
+            detailSummary = "${product.name} · 发起 +${qty}${product.unit} 在途调拨（原状态：${product.logisticsLabel()}）"
+        )
+        runMutation("已向总仓发起「${product.name}」+${qty}${product.unit} 冷链物流补货！（支持随时回退）") {
             repository.dispatchProductRestock(currentUserId, product, qty)
+                .onSuccess { pushUndoSnapshot(snapshot) }
+        }
+    }
+
+    fun cancelRestockDispatch(product: BeautyProduct) {
+        val snapshot = buildProductSnapshot(
+            product = product,
+            actionTitle = "撤回在途补货单",
+            detailSummary = "${product.name} · 取消在途补货（原状态：${product.logisticsLabel()}）"
+        )
+        runMutation("已撤回「${product.name}」的在途补货申请，恢复门店实盘状态。") {
+            repository.cancelProductRestockDispatch(currentUserId, product)
+                .onSuccess { pushUndoSnapshot(snapshot) }
         }
     }
 
     fun confirmRestockArrival(product: BeautyProduct, qty: Long) {
-        runMutation("「${product.name}」+${qty}${product.unit} 已签收入库，低库存预警已解除！") {
+        val afterStock = (product.stockCount + qty).coerceIn(0L, 100_000L)
+        val snapshot = buildProductSnapshot(
+            product = product,
+            actionTitle = "签收入库 +${qty}${product.unit}",
+            detailSummary = "${product.name} · 库存 ${product.stockCount} → ${afterStock}${product.unit}"
+        )
+        runMutation("「${product.name}」+${qty}${product.unit} 已签收入库！（如误签收可一键回退）") {
             repository.confirmProductRestockArrival(currentUserId, product, qty)
+                .onSuccess { pushUndoSnapshot(snapshot) }
         }
     }
 
     fun recordShrinkage(product: BeautyProduct, qty: Long, reason: String) {
-        runMutation("已登记「${product.name}」损耗 ${qty}${product.unit}，库存与月度损耗统计已同步。") {
+        val afterStock = (product.stockCount - qty).coerceAtLeast(0L)
+        val afterLoss = (product.monthlyLossCount + qty).coerceAtMost(10_000L)
+        val snapshot = buildProductSnapshot(
+            product = product,
+            actionTitle = "登记损耗 -${qty}${product.unit}",
+            detailSummary = "${product.name} · 库存 ${product.stockCount}→${afterStock}${product.unit}，月损耗 ${product.monthlyLossCount}→${afterLoss}${product.unit}"
+        )
+        runMutation("已登记「${product.name}」损耗 ${qty}${product.unit}（如属误触可点击回退恢复）。") {
             repository.recordProductShrinkage(currentUserId, product, qty, reason)
+                .onSuccess { pushUndoSnapshot(snapshot) }
         }
+    }
+
+    fun adjustProductInventory(
+        product: BeautyProduct,
+        newStock: Long,
+        newMonthlyLoss: Long,
+        newMinThreshold: Long,
+        keepInTransit: Boolean,
+        reasonNote: String
+    ) {
+        val snapshot = buildProductSnapshot(
+            product = product,
+            actionTitle = "手动盘点校准",
+            detailSummary = "${product.name} · 库存 ${product.stockCount}→${newStock}${product.unit}，月损耗 ${product.monthlyLossCount}→${newMonthlyLoss}${product.unit}"
+        )
+        runMutation("已完成「${product.name}」库存与损耗纠错校准！（支持一键回退）") {
+            repository.adjustProductInventory(
+                ownerUid = currentUserId,
+                product = product,
+                newStockCount = newStock,
+                newMonthlyLossCount = newMonthlyLoss,
+                newMinAlertThreshold = newMinThreshold,
+                keepInTransit = keepInTransit,
+                reasonNote = reasonNote
+            ).onSuccess { pushUndoSnapshot(snapshot) }
+        }
+    }
+
+    fun undoLastInventoryAction() {
+        val top = _inventoryUndoStack.value.firstOrNull() ?: return
+        undoSpecificInventoryAction(top)
+    }
+
+    fun undoSpecificInventoryAction(snapshot: InventoryUndoSnapshot) {
+        val msg = if (snapshot.kind == InventoryUndoKind.DELETE_CREATED_PRODUCT) {
+            "已撤回误建商品「${snapshot.productName}」并从库存列表中移除！"
+        } else {
+            "回退成功！「${snapshot.productName}」已恢复至「${snapshot.actionTitle}」前的库存与损耗状态（库存 ${snapshot.prevStockCount}${snapshot.unit} / 月损耗 ${snapshot.prevMonthlyLossCount}${snapshot.unit}）。"
+        }
+        runMutation(msg) {
+            repository.restoreProductSnapshot(currentUserId, snapshot)
+                .onSuccess {
+                    _inventoryUndoStack.value = _inventoryUndoStack.value.filterNot { it.undoId == snapshot.undoId }
+                }
+        }
+    }
+
+    fun clearInventoryUndoHistory() {
+        _inventoryUndoStack.value = emptyList()
     }
 
     fun createService(
@@ -292,8 +416,32 @@ class SalonViewModel(
         minThreshold: Long,
         price: Long
     ) {
-        runMutation("新产品「$name」已录入供应链库存系统！") {
-            repository.createBeautyProduct(currentUserId, name, category, unit, stock, minThreshold, price)
+        if (_busyAction.value) return
+        _busyAction.value = true
+        viewModelScope.launch {
+            try {
+                repository.createBeautyProduct(currentUserId, name, category, unit, stock, minThreshold, price)
+                    .onSuccess { createdId ->
+                        pushUndoSnapshot(
+                            InventoryUndoSnapshot(
+                                undoId = "undo_create_${System.currentTimeMillis()}_$createdId",
+                                kind = InventoryUndoKind.DELETE_CREATED_PRODUCT,
+                                productId = createdId,
+                                productName = name.trim(),
+                                unit = unit.trim().ifBlank { "盒" },
+                                actionTitle = "新增商品录入",
+                                detailSummary = "${name.trim()} · 新建初始库存 ${stock}${unit.trim().ifBlank { "盒" }}",
+                                timeLabel = TimeScheduleUtils.currentClockHm()
+                            )
+                        )
+                        _statusBanner.value = "新产品「$name」已录入供应链库存系统！（支持误建回退）"
+                    }
+                    .onFailure { err ->
+                        _statusBanner.value = err.localizedMessage ?: "操作未能完成，请重试"
+                    }
+            } finally {
+                _busyAction.value = false
+            }
         }
     }
 }

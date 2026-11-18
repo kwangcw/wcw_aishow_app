@@ -224,3 +224,24 @@ val SALON_BRANCHES = listOf(
     "爱秀·悦荟中心店",
     "爱秀·滨江美学馆"
 )
+
+enum class InventoryUndoKind {
+    RESTORE_FIELDS,
+    DELETE_CREATED_PRODUCT
+}
+
+data class InventoryUndoSnapshot(
+    val undoId: String,
+    val kind: InventoryUndoKind = InventoryUndoKind.RESTORE_FIELDS,
+    val productId: String,
+    val productName: String,
+    val unit: String,
+    val actionTitle: String,
+    val detailSummary: String,
+    val timeLabel: String,
+    val prevStockCount: Long = 0L,
+    val prevMonthlyLossCount: Long = 0L,
+    val prevMinAlertThreshold: Long = 10L,
+    val prevLogisticsStatus: String = "IN_STOCK",
+    val prevLogisticsNote: String = ""
+)

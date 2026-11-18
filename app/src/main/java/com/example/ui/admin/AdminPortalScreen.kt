@@ -43,8 +43,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,15 +55,18 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.Appointment
 import com.example.data.BeautyDevice
 import com.example.data.BeautyProduct
 import com.example.data.DeviceScheduleLog
 import com.example.data.MemberProfile
 import com.example.data.ServiceItem
+import com.example.data.TimeScheduleUtils
 import com.example.ui.SalonViewModel
 import com.example.ui.components.MetricStatCard
 import com.example.ui.components.TagBadge
+import kotlinx.coroutines.delay
 
 @Composable
 fun AdminPortalContent(
@@ -79,6 +85,14 @@ fun AdminPortalContent(
         BackHandler { onSelectTab(0) }
     }
 
+    val inventoryUndoStack by viewModel.inventoryUndoStack.collectAsStateWithLifecycle()
+    val nowMillis by produceState(initialValue = System.currentTimeMillis()) {
+        while (true) {
+            delay(20_000L)
+            value = System.currentTimeMillis()
+        }
+    }
+
     when (tabIndex) {
         0 -> AdminOverviewSection(
             services = services,
@@ -86,8 +100,14 @@ fun AdminPortalContent(
             products = products,
             members = members,
             appointments = appointments,
+            nowMillis = nowMillis,
             onJumpToTab = onSelectTab,
             onConfirmAppointment = { viewModel.confirmAppointment(it) },
+            onRescheduleToTomorrow = { appt ->
+                val dev = devices.firstOrNull { it.id == appt.linkedDeviceKey }
+                val tomorrow = TimeScheduleUtils.tomorrowDateString(nowMillis)
+                viewModel.rescheduleAppointment(appt, tomorrow, "14:00", dev)
+            },
             onCompleteAppointment = { appt ->
                 val mem = members.firstOrNull { it.id == appt.memberId }
                 val prod = products.firstOrNull { it.id == appt.linkedProductKey }
@@ -114,9 +134,17 @@ fun AdminPortalContent(
         )
         2 -> AdminInventorySection(
             products = products,
+            undoStack = inventoryUndoStack,
             onDispatchRestock = { prod, qty -> viewModel.dispatchRestock(prod, qty) },
+            onCancelRestockDispatch = { prod -> viewModel.cancelRestockDispatch(prod) },
             onConfirmArrival = { prod, qty -> viewModel.confirmRestockArrival(prod, qty) },
             onRecordShrinkage = { prod, qty, reason -> viewModel.recordShrinkage(prod, qty, reason) },
+            onAdjustInventory = { prod, stock, loss, minT, keepTransit, reason ->
+                viewModel.adjustProductInventory(prod, stock, loss, minT, keepTransit, reason)
+            },
+            onUndoLastAction = { viewModel.undoLastInventoryAction() },
+            onUndoSpecificAction = { snap -> viewModel.undoSpecificInventoryAction(snap) },
+            onClearUndoHistory = { viewModel.clearInventoryUndoHistory() },
             onCreateProduct = { name, cat, unit, stock, minT, price ->
                 viewModel.createProduct(name, cat, unit, stock, minT, price)
             },
@@ -136,6 +164,7 @@ fun AdminPortalContent(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AdminOverviewSection(
     services: List<ServiceItem>,
@@ -143,21 +172,35 @@ private fun AdminOverviewSection(
     products: List<BeautyProduct>,
     members: List<MemberProfile>,
     appointments: List<Appointment>,
+    nowMillis: Long,
     onJumpToTab: (Int) -> Unit,
     onConfirmAppointment: (Appointment) -> Unit,
+    onRescheduleToTomorrow: (Appointment) -> Unit,
     onCompleteAppointment: (Appointment) -> Unit,
     onCancelAppointment: (Appointment) -> Unit,
     onCreateService: (String, String, String, Long, Long, BeautyDevice?, BeautyProduct?) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var showAddServiceDialog by remember { mutableStateOf(false) }
+    var scheduleFilterTab by rememberSaveable { mutableIntStateOf(0) }
 
     val totalRevenue = remember(members, appointments) {
         members.sumOf { it.totalSpent }
     }
-    val activeBookings = remember(appointments) {
-        appointments.count { it.status in listOf("PENDING", "CONFIRMED") }
+    val upcomingAppointments = remember(appointments, nowMillis) {
+        appointments
+            .filter { it.status in listOf("PENDING", "CONFIRMED") && TimeScheduleUtils.isAppointmentUpcoming(it, nowMillis) }
+            .sortedBy { TimeScheduleUtils.parseSlotMillis(it.appointmentDate, it.timeSlot) ?: Long.MAX_VALUE }
     }
+    val overdueActiveAppointments = remember(appointments, nowMillis) {
+        appointments.filter {
+            it.status in listOf("PENDING", "CONFIRMED") && !TimeScheduleUtils.isAppointmentUpcoming(it, nowMillis)
+        }
+    }
+    val historyAppointments = remember(appointments) {
+        appointments.filter { it.status in listOf("COMPLETED", "CANCELLED") }
+    }
+    val activeBookings = upcomingAppointments.size
     val sharedDevicesCount = remember(devices) {
         devices.count { it.sharedEnabled }
     }
@@ -305,35 +348,95 @@ private fun AdminOverviewSection(
             }
         }
 
-        // Service Course & Inventory Linkage Header
+        // Service Course & Inventory Linkage Header + Future-Only Schedule Filter
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("在线预约排期与一站式核销", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        text = "核销自动扣减产品库存、释放共享设备并结算会员积分（在架项目 ${services.size} 项）",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                OutlinedButton(
-                    onClick = { showAddServiceDialog = true },
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("admin_add_service_button")
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("新增排课")
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("在线预约排期与一站式核销", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            text = "默认仅展示当前时间（${TimeScheduleUtils.currentDateTimeLabel(nowMillis)}）之后的待执行排期",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { showAddServiceDialog = true },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("admin_add_service_button")
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("新增排课")
+                    }
+                }
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    FilterChip(
+                        selected = scheduleFilterTab == 0,
+                        onClick = { scheduleFilterTab = 0 },
+                        label = { Text("即将到来排期 (${upcomingAppointments.size})") },
+                        modifier = Modifier.testTag("admin_filter_upcoming")
+                    )
+                    if (overdueActiveAppointments.isNotEmpty()) {
+                        FilterChip(
+                            selected = scheduleFilterTab == 1,
+                            onClick = { scheduleFilterTab = 1 },
+                            label = { Text("逾期待处理 (${overdueActiveAppointments.size})") },
+                            modifier = Modifier.testTag("admin_filter_overdue")
+                        )
+                    }
+                    FilterChip(
+                        selected = scheduleFilterTab == 2,
+                        onClick = { scheduleFilterTab = 2 },
+                        label = { Text("历史核销/已取消 (${historyAppointments.size})") },
+                        modifier = Modifier.testTag("admin_filter_history")
+                    )
                 }
             }
         }
 
-        items(appointments, key = { "admin_appt_${it.id}" }) { appt ->
+        val effectiveTab = if (scheduleFilterTab == 1 && overdueActiveAppointments.isEmpty()) 0 else scheduleFilterTab
+        val displayedAppointments = when (effectiveTab) {
+            0 -> upcomingAppointments
+            1 -> overdueActiveAppointments
+            else -> historyAppointments
+        }
+
+        if (displayedAppointments.isEmpty()) {
+            item {
+                Card(
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = if (effectiveTab == 0) {
+                            "当前时间之后暂无待执行预约排期，可切至「客户端」提交新预约体验实时联动。"
+                        } else {
+                            "暂无相关历史记录。"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(18.dp)
+                    )
+                }
+            }
+        }
+
+        items(displayedAppointments, key = { "admin_appt_${it.id}" }) { appt ->
+            val isOverdue = appt.status in listOf("PENDING", "CONFIRMED") &&
+                !TimeScheduleUtils.isAppointmentUpcoming(appt, nowMillis)
             Card(
                 shape = RoundedCornerShape(18.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -361,17 +464,19 @@ private fun AdminOverviewSection(
                             )
                         }
                         TagBadge(
-                            text = appt.statusLabel(),
-                            containerColor = when (appt.status) {
-                                "PENDING" -> MaterialTheme.colorScheme.secondaryContainer
-                                "CONFIRMED" -> MaterialTheme.colorScheme.primaryContainer
-                                "COMPLETED" -> MaterialTheme.colorScheme.tertiaryContainer
+                            text = if (isOverdue) "已过预约时间" else appt.statusLabel(),
+                            containerColor = when {
+                                isOverdue -> MaterialTheme.colorScheme.errorContainer
+                                appt.status == "PENDING" -> MaterialTheme.colorScheme.secondaryContainer
+                                appt.status == "CONFIRMED" -> MaterialTheme.colorScheme.primaryContainer
+                                appt.status == "COMPLETED" -> MaterialTheme.colorScheme.tertiaryContainer
                                 else -> MaterialTheme.colorScheme.surfaceVariant
                             },
-                            contentColor = when (appt.status) {
-                                "PENDING" -> MaterialTheme.colorScheme.onSecondaryContainer
-                                "CONFIRMED" -> MaterialTheme.colorScheme.onPrimaryContainer
-                                "COMPLETED" -> MaterialTheme.colorScheme.onTertiaryContainer
+                            contentColor = when {
+                                isOverdue -> MaterialTheme.colorScheme.onErrorContainer
+                                appt.status == "PENDING" -> MaterialTheme.colorScheme.onSecondaryContainer
+                                appt.status == "CONFIRMED" -> MaterialTheme.colorScheme.onPrimaryContainer
+                                appt.status == "COMPLETED" -> MaterialTheme.colorScheme.onTertiaryContainer
                                 else -> MaterialTheme.colorScheme.onSurfaceVariant
                             }
                         )
@@ -415,30 +520,43 @@ private fun AdminOverviewSection(
 
                     if (appt.status in listOf("PENDING", "CONFIRMED")) {
                         HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
-                        Row(
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End,
-                            verticalAlignment = Alignment.CenterVertically
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             TextButton(
                                 onClick = { onCancelAppointment(appt) },
-                                modifier = Modifier.testTag("admin_cancel_${appt.id}")
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("admin_cancel_${appt.id}")
                             ) {
                                 Text("取消排期", color = MaterialTheme.colorScheme.error)
                             }
-                            Spacer(Modifier.width(6.dp))
-                            if (appt.status == "PENDING") {
+                            if (isOverdue) {
+                                OutlinedButton(
+                                    onClick = { onRescheduleToTomorrow(appt) },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("admin_reschedule_${appt.id}")
+                                ) {
+                                    Text("顺延至明日14:00")
+                                }
+                            } else if (appt.status == "PENDING") {
                                 OutlinedButton(
                                     onClick = { onConfirmAppointment(appt) },
-                                    modifier = Modifier.testTag("admin_confirm_${appt.id}")
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("admin_confirm_${appt.id}")
                                 ) {
                                     Text("确认排期")
                                 }
-                                Spacer(Modifier.width(8.dp))
                             }
                             Button(
                                 onClick = { onCompleteAppointment(appt) },
-                                modifier = Modifier.testTag("admin_complete_${appt.id}")
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("admin_complete_${appt.id}")
                             ) {
                                 Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))

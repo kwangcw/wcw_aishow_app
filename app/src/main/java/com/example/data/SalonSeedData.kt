@@ -28,6 +28,12 @@ object SalonSeedData {
             )
         )
 
+        val tomorrowDate = TimeScheduleUtils.tomorrowDateString()
+        val twoDaysAgoDate = TimeScheduleUtils.dateStringWithOffset(-2)
+        val nextMaintSoonDate = TimeScheduleUtils.dateStringWithOffset(6)
+        val nextMaintMidDate = TimeScheduleUtils.dateStringWithOffset(30)
+        val nextMaintFarDate = TimeScheduleUtils.dateStringWithOffset(55)
+
         // 2. Shared Beauty Devices (Highlighting cross-branch sharing & maintenance alerts)
         val devices = listOf(
             "dev_magic_rf" to mapOf(
@@ -40,7 +46,7 @@ object SalonSeedData {
                 "status" to "AVAILABLE",
                 "usageHours" to 108L,
                 "maintenanceCycleHours" to 120L,
-                "nextMaintenanceDate" to "2026-11-24",
+                "nextMaintenanceDate" to nextMaintSoonDate,
                 "currentBookingInfo" to "",
                 "lastMaintenanceNote" to "探头温控正常，距下次定检仅剩12小时",
                 "createdAt" to ts,
@@ -56,8 +62,8 @@ object SalonSeedData {
                 "status" to "RESERVED",
                 "usageHours" to 52L,
                 "maintenanceCycleHours" to 150L,
-                "nextMaintenanceDate" to "2026-12-18",
-                "currentBookingInfo" to "2026-11-18 14:00 · 苏婉清 (排酸)",
+                "nextMaintenanceDate" to nextMaintMidDate,
+                "currentBookingInfo" to "$tomorrowDate 14:00 · 苏婉清 (排酸)",
                 "lastMaintenanceNote" to "由悦荟中心店跨店共享支援旗舰店排期",
                 "createdAt" to ts,
                 "updatedAt" to ts
@@ -72,7 +78,7 @@ object SalonSeedData {
                 "status" to "AVAILABLE",
                 "usageHours" to 64L,
                 "maintenanceCycleHours" to 200L,
-                "nextMaintenanceDate" to "2027-01-10",
+                "nextMaintenanceDate" to nextMaintFarDate,
                 "currentBookingInfo" to "",
                 "lastMaintenanceNote" to "水循环臭氧杀菌滤芯已换新",
                 "createdAt" to ts,
@@ -333,7 +339,7 @@ object SalonSeedData {
             batch.set(workspaceRef.collection("members").document(docId), payload)
         }
 
-        // 7. Sample Appointments (1 Pending cross-synced booking + 1 Completed consumption record)
+        // 7. Sample Appointments (1 Upcoming cross-synced booking + 1 Completed consumption record)
         batch.set(
             workspaceRef.collection("appointments").document("appt_seed_pending"),
             mapOf(
@@ -345,7 +351,7 @@ object SalonSeedData {
                 "estheticianId" to "est_xiaojuan",
                 "estheticianName" to "小娟",
                 "branchName" to "爱秀·星光旗舰店",
-                "appointmentDate" to "2026-11-18",
+                "appointmentDate" to tomorrowDate,
                 "timeSlot" to "14:00",
                 "linkedDeviceKey" to "dev_acid_sonic",
                 "linkedDeviceName" to "深层声波排酸仪",
@@ -373,7 +379,7 @@ object SalonSeedData {
                 "estheticianId" to "est_xiaojuan",
                 "estheticianName" to "小娟",
                 "branchName" to "爱秀·星光旗舰店",
-                "appointmentDate" to "2026-11-15",
+                "appointmentDate" to twoDaysAgoDate,
                 "timeSlot" to "16:00",
                 "linkedDeviceKey" to "dev_foot_spa",
                 "linkedDeviceName" to "天使恒温足疗太空舱",

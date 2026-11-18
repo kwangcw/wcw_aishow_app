@@ -51,6 +51,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -73,12 +74,11 @@ import com.example.data.Esthetician
 import com.example.data.MemberProfile
 import com.example.data.SALON_BRANCHES
 import com.example.data.ServiceItem
+import com.example.data.TimeScheduleUtils
 import com.example.ui.SalonViewModel
 import com.example.ui.components.EstheticianAvatar
 import com.example.ui.components.TagBadge
-import java.text.SimpleDateFormat
-import java.util.Calendar
-import java.util.Locale
+import kotlinx.coroutines.delay
 
 @Composable
 fun ClientPortalContent(
@@ -99,6 +99,13 @@ fun ClientPortalContent(
         BackHandler { onSelectTab(0) }
     }
 
+    val nowMillis by produceState(initialValue = System.currentTimeMillis()) {
+        while (true) {
+            delay(20_000L)
+            value = System.currentTimeMillis()
+        }
+    }
+
     val selfMember = remember(members) {
         members.firstOrNull { it.selfProfile } ?: members.firstOrNull()
     }
@@ -110,6 +117,8 @@ fun ClientPortalContent(
             estheticians = estheticians,
             devices = devices,
             products = products,
+            appointments = appointments,
+            nowMillis = nowMillis,
             preselectedServiceId = preselectedServiceId,
             preselectedEstheticianId = preselectedEstheticianId,
             onBook = { member, srv, est, branch, date, slot, usePts, note, dev ->
@@ -119,6 +128,7 @@ fun ClientPortalContent(
         )
         1 -> ClientEstheticiansSection(
             estheticians = estheticians,
+            nowMillis = nowMillis,
             onChooseEsthetician = { estId -> viewModel.jumpToBookingWithEsthetician(estId) },
             modifier = modifier
         )
@@ -126,7 +136,15 @@ fun ClientPortalContent(
             selfMember = selfMember,
             products = products,
             estheticians = estheticians,
-            appointments = appointments.filter { selfMember == null || it.memberId == selfMember.id },
+            appointments = remember(appointments, selfMember, nowMillis) {
+                appointments
+                    .filter { selfMember == null || it.memberId == selfMember.id }
+                    .sortedWith(
+                        compareByDescending<Appointment> {
+                            it.status in listOf("PENDING", "CONFIRMED") && TimeScheduleUtils.isAppointmentUpcoming(it, nowMillis)
+                        }.thenByDescending { it.appointmentDate + " " + it.timeSlot }
+                    )
+            },
             onSaveDossier = { id, name, tags, notes ->
                 viewModel.saveMemberProfile(id, name, tags, notes)
             },
@@ -152,6 +170,8 @@ private fun ClientBookingSection(
     estheticians: List<Esthetician>,
     devices: List<BeautyDevice>,
     products: List<BeautyProduct>,
+    appointments: List<Appointment>,
+    nowMillis: Long,
     preselectedServiceId: String?,
     preselectedEstheticianId: String?,
     onBook: (
@@ -182,24 +202,32 @@ private fun ClientBookingSection(
         }
     }
 
-    val upcomingDates = remember {
-        val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US)
-        (0..4).map { offset ->
-            val cal = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, offset + 1) }
-            sdf.format(cal.time)
-        }
-    }
-    var selectedDate by rememberSaveable { mutableStateOf(upcomingDates.first()) }
     val selectedService = activeServices.firstOrNull { it.id == selectedServiceId } ?: activeServices.firstOrNull()
     val selectedEsthetician = activeEstheticians.firstOrNull { it.id == selectedEstheticianId } ?: activeEstheticians.firstOrNull()
 
-    val availableSlots = remember(selectedService) {
+    val rawServiceSlots = remember(selectedService) {
         selectedService?.scheduleSlots?.ifEmpty { listOf("10:00", "14:00", "16:30", "19:00") }
             ?: listOf("10:00", "14:00", "16:30", "19:00")
     }
-    var selectedSlot by rememberSaveable(selectedServiceId) { mutableStateOf(availableSlots.first()) }
-    var usePointsDiscount by rememberSaveable { mutableStateOf(false) }
-    var careNote by rememberSaveable { mutableStateOf("") }
+
+    // Strictly build dates that still have future slots after nowMillis (past dates & expired today excluded)
+    val bookableDates = remember(rawServiceSlots, nowMillis) {
+        TimeScheduleUtils.buildBookableDates(rawServiceSlots, nowMillis, daysCount = 6)
+    }
+
+    var selectedDate by rememberSaveable { mutableStateOf(bookableDates.first()) }
+    val effectiveDate = if (selectedDate in bookableDates) selectedDate else bookableDates.first()
+
+    LaunchedEffect(bookableDates, selectedDate) {
+        if (selectedDate !in bookableDates) {
+            selectedDate = bookableDates.first()
+        }
+    }
+
+    // Strictly filter out any time slot at or before current salon time
+    val futureSlotsForDate = remember(effectiveDate, rawServiceSlots, nowMillis) {
+        TimeScheduleUtils.filterFutureSlotsForDate(effectiveDate, rawServiceSlots, nowMillis)
+    }
 
     val linkedDevice = remember(selectedService, devices) {
         selectedService?.requiredDeviceKey?.takeIf { it.isNotBlank() }?.let { key ->
@@ -211,6 +239,37 @@ private fun ClientBookingSection(
             products.firstOrNull { it.id == key }
         }
     }
+
+    // Check already booked slots for the selected esthetician or shared device on effectiveDate
+    val occupiedSlots = remember(appointments, effectiveDate, selectedEsthetician?.id, linkedDevice?.id) {
+        appointments
+            .filter { appt ->
+                appt.status in listOf("PENDING", "CONFIRMED") &&
+                    appt.appointmentDate == effectiveDate &&
+                    (appt.estheticianId == selectedEsthetician?.id ||
+                        (linkedDevice != null && appt.linkedDeviceKey == linkedDevice.id))
+            }
+            .map { it.timeSlot }
+            .toSet()
+    }
+
+    val selectableFutureSlots = remember(futureSlotsForDate, occupiedSlots) {
+        futureSlotsForDate.filterNot { it in occupiedSlots }
+    }
+
+    var selectedSlot by rememberSaveable { mutableStateOf("") }
+    val effectiveSlot = selectedSlot.takeIf { it in selectableFutureSlots }
+        ?: selectableFutureSlots.firstOrNull()
+        ?: ""
+
+    LaunchedEffect(selectableFutureSlots, selectedSlot) {
+        if (selectedSlot != effectiveSlot) {
+            selectedSlot = effectiveSlot
+        }
+    }
+
+    var usePointsDiscount by rememberSaveable { mutableStateOf(false) }
+    var careNote by rememberSaveable { mutableStateOf("") }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -499,33 +558,57 @@ private fun ClientBookingSection(
                         Spacer(Modifier.width(8.dp))
                         Text("4. 选择排期时段与会员积分权益", style = MaterialTheme.typography.titleMedium)
                     }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "门店当前时间：${TimeScheduleUtils.currentDateTimeLabel(nowMillis)}（已自动屏蔽当前时间以前的日期与时段）",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
 
                     Spacer(Modifier.height(12.dp))
-                    Text("预约日期", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("预约日期（仅开放未来可约日）", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(6.dp))
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        upcomingDates.forEach { d ->
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        bookableDates.forEach { d ->
                             FilterChip(
-                                selected = selectedDate == d,
+                                selected = effectiveDate == d,
                                 onClick = { selectedDate = d },
-                                label = { Text(d.substring(5)) }
+                                label = { Text(TimeScheduleUtils.formatDateChipLabel(d, nowMillis)) },
+                                modifier = Modifier.testTag("date_chip_$d")
                             )
                         }
                     }
 
                     Spacer(Modifier.height(10.dp))
-                    Text("可选排课时段", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("可选排课时段（仅显示未过时可约时段）", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(6.dp))
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        availableSlots.forEach { slot ->
-                            FilterChip(
-                                selected = selectedSlot == slot,
-                                onClick = { selectedSlot = slot },
-                                label = { Text(slot) },
-                                leadingIcon = {
-                                    Icon(Icons.Default.Schedule, contentDescription = null, modifier = Modifier.size(16.dp))
-                                }
-                            )
+                    if (futureSlotsForDate.isEmpty()) {
+                        Text(
+                            text = "该日期已无可约时段，请选择后续日期。",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    } else {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            futureSlotsForDate.forEach { slot ->
+                                val isBooked = slot in occupiedSlots
+                                FilterChip(
+                                    selected = !isBooked && effectiveSlot == slot,
+                                    onClick = { if (!isBooked) selectedSlot = slot },
+                                    enabled = !isBooked,
+                                    label = { Text(if (isBooked) "$slot (已约)" else slot) },
+                                    leadingIcon = {
+                                        Icon(Icons.Default.Schedule, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    },
+                                    modifier = Modifier.testTag("slot_chip_$slot")
+                                )
+                            }
                         }
                     }
 
@@ -612,14 +695,14 @@ private fun ClientBookingSection(
 
                     Button(
                         onClick = {
-                            if (selfMember != null && selectedService != null && selectedEsthetician != null) {
+                            if (selfMember != null && selectedService != null && selectedEsthetician != null && effectiveSlot.isNotBlank()) {
                                 onBook(
                                     selfMember,
                                     selectedService,
                                     selectedEsthetician,
                                     selectedBranch,
-                                    selectedDate,
-                                    selectedSlot,
+                                    effectiveDate,
+                                    effectiveSlot,
                                     usePointsDiscount,
                                     careNote,
                                     linkedDevice
@@ -627,7 +710,7 @@ private fun ClientBookingSection(
                                 careNote = ""
                             }
                         },
-                        enabled = selfMember != null && selectedService != null && selectedEsthetician != null,
+                        enabled = selfMember != null && selectedService != null && selectedEsthetician != null && effectiveSlot.isNotBlank(),
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -636,7 +719,11 @@ private fun ClientBookingSection(
                             .testTag("submit_booking_button")
                     ) {
                         Text(
-                            text = "确认在线预约 · 预计实付 ¥$finalPrice（赠 ${selectedService?.pointsReward ?: 0} 积分）",
+                            text = if (effectiveSlot.isBlank()) {
+                                "该日时段已约满，请切换其他日期"
+                            } else {
+                                "确认在线预约 · 预计实付 ¥$finalPrice（赠 ${selectedService?.pointsReward ?: 0} 积分）"
+                            },
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold
                         )
@@ -651,9 +738,13 @@ private fun ClientBookingSection(
 @Composable
 private fun ClientEstheticiansSection(
     estheticians: List<Esthetician>,
+    nowMillis: Long,
     onChooseEsthetician: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val todayStr = remember(nowMillis) { TimeScheduleUtils.todayDateString(nowMillis) }
+    val tomorrowStr = remember(nowMillis) { TimeScheduleUtils.tomorrowDateString(nowMillis) }
+
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -672,6 +763,9 @@ private fun ClientEstheticiansSection(
         }
 
         items(estheticians, key = { it.id }) { est ->
+            val todayFutureSlots = remember(est.availableSlots, todayStr, nowMillis) {
+                TimeScheduleUtils.filterFutureSlotsForDate(todayStr, est.availableSlots, nowMillis)
+            }
             Card(
                 shape = RoundedCornerShape(22.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -770,9 +864,13 @@ private fun ClientEstheticiansSection(
 
                     Spacer(Modifier.height(12.dp))
                     Text(
-                        text = "常规可约排班：${est.availableSlots.joinToString(" · ")}",
+                        text = if (todayFutureSlots.isNotEmpty()) {
+                            "今日(${todayStr.substring(5)})剩余可约：${todayFutureSlots.joinToString(" · ")}"
+                        } else {
+                            "今日时段已结束 · 明日(${tomorrowStr.substring(5)})可约：${est.availableSlots.joinToString(" · ")}"
+                        },
                         style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.primary
                     )
 
                     Spacer(Modifier.height(14.dp))

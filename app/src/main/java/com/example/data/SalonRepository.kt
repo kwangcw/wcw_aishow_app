@@ -17,9 +17,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
-import java.text.SimpleDateFormat
-import java.util.Calendar
-import java.util.Locale
 
 class SalonRepository(
     private val db: FirebaseFirestore,
@@ -95,6 +92,7 @@ class SalonRepository(
             val rootRef = workspaceRef(uid)
             val snap = rootRef.get().await()
             if (snap.exists() && snap.getBoolean("seeded") == true) {
+                refreshExpiredDemoScheduleIfNeeded(rootRef)
                 return Result.success(false)
             }
             val batch = db.batch()
@@ -106,6 +104,46 @@ class SalonRepository(
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, path)
             Result.failure(e)
+        }
+    }
+
+    private suspend fun refreshExpiredDemoScheduleIfNeeded(rootRef: DocumentReference) {
+        try {
+            val seedApptRef = rootRef.collection("appointments").document("appt_seed_pending")
+            val seedSnap = seedApptRef.get().await()
+            if (!seedSnap.exists()) return
+            val status = seedSnap.getString("status") ?: return
+            val dateStr = seedSnap.getString("appointmentDate") ?: ""
+            val slotStr = seedSnap.getString("timeSlot") ?: ""
+            if (status in listOf("PENDING", "CONFIRMED") && !TimeScheduleUtils.isFutureSlot(dateStr, slotStr)) {
+                val tomorrowDate = TimeScheduleUtils.tomorrowDateString()
+                val ts = FieldValue.serverTimestamp()
+                val batch = db.batch()
+                batch.update(
+                    seedApptRef,
+                    mapOf(
+                        "appointmentDate" to tomorrowDate,
+                        "timeSlot" to "14:00",
+                        "updatedAt" to ts
+                    )
+                )
+                val devRef = rootRef.collection("devices").document("dev_acid_sonic")
+                val devSnap = devRef.get().await()
+                if (devSnap.exists() && devSnap.getString("status") == "RESERVED") {
+                    batch.update(
+                        devRef,
+                        mapOf(
+                            "currentBookingInfo" to "$tomorrowDate 14:00 · 苏婉清 (排酸)",
+                            "updatedAt" to ts
+                        )
+                    )
+                }
+                batch.commit().await()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Non-blocking best-effort migration of expired demo schedule
         }
     }
 
@@ -161,6 +199,9 @@ class SalonRepository(
             val uid = requireUserId(ownerUid)
             require(member.id.isNotBlank() && service.id.isNotBlank() && esthetician.id.isNotBlank()) {
                 "请选择完整的会员、美容项目与美容师。"
+            }
+            if (!TimeScheduleUtils.isFutureSlot(appointmentDate, timeSlot)) {
+                return Result.failure(IllegalStateException("所选预约时段（$appointmentDate $timeSlot）已过当前时间，请重新选择未来的可约时段。"))
             }
             if (linkedDevice != null && linkedDevice.status == "MAINTENANCE") {
                 return Result.failure(IllegalStateException("该项目关联的设备「${linkedDevice.name}」正在维保检修中，请先在管理端完成保养或选择其他项目。"))
@@ -271,6 +312,54 @@ class SalonRepository(
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    // Admin/Client Action: Reschedule Appointment to a Future Date & Time Slot
+    suspend fun rescheduleAppointment(
+        ownerUid: String,
+        appointment: Appointment,
+        newDate: String,
+        newSlot: String,
+        linkedDevice: BeautyDevice?
+    ): Result<Unit> {
+        val path = "workspaces/$ownerUid/appointments/${appointment.id}"
+        return try {
+            val uid = requireUserId(ownerUid)
+            require(appointment.id.isNotBlank()) { "预约单号无效" }
+            if (appointment.status !in listOf("PENDING", "CONFIRMED")) {
+                return Result.failure(IllegalStateException("仅待执行预约可调整排期。"))
+            }
+            if (!TimeScheduleUtils.isFutureSlot(newDate, newSlot)) {
+                return Result.failure(IllegalStateException("新排期时段必须晚于当前时间。"))
+            }
+            val ts = FieldValue.serverTimestamp()
+            val rootRef = workspaceRef(uid)
+            val batch = db.batch()
+            batch.update(
+                rootRef.collection("appointments").document(appointment.id),
+                mapOf(
+                    "appointmentDate" to newDate.take(20),
+                    "timeSlot" to newSlot.take(20),
+                    "updatedAt" to ts
+                )
+            )
+            if (linkedDevice != null && linkedDevice.id.isNotBlank() && linkedDevice.status == "RESERVED") {
+                batch.update(
+                    rootRef.collection("devices").document(linkedDevice.id),
+                    mapOf(
+                        "currentBookingInfo" to "${newDate.take(16)} ${newSlot.take(10)} · ${appointment.memberName.take(20)} (${appointment.serviceName.take(20)})",
+                        "updatedAt" to ts
+                    )
+                )
+            }
+            batch.commit().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -651,8 +740,7 @@ class SalonRepository(
         return try {
             val uid = requireUserId(ownerUid)
             val ts = FieldValue.serverTimestamp()
-            val cal = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, 30) }
-            val nextDate = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(cal.time)
+            val nextDate = TimeScheduleUtils.dateStringWithOffset(30)
 
             val rootRef = workspaceRef(uid)
             val batch = db.batch()
@@ -793,6 +881,117 @@ class SalonRepository(
         }
     }
 
+    // Admin Action: Cancel Accidental In-Transit Restock Dispatch
+    suspend fun cancelProductRestockDispatch(
+        ownerUid: String,
+        product: BeautyProduct
+    ): Result<Unit> {
+        val path = "workspaces/$ownerUid/products/${product.id}"
+        return try {
+            val uid = requireUserId(ownerUid)
+            val revertedStatus = if (product.stockCount <= product.minAlertThreshold) "LOW_STOCK" else "IN_STOCK"
+            workspaceRef(uid).collection("products").document(product.id).update(
+                mapOf(
+                    "logisticsStatus" to revertedStatus,
+                    "logisticsNote" to "已撤回在途物流补货单，恢复当前实盘库存（${product.stockCount}${product.unit}）".take(160),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    // Admin Action: Roll Back / Undo Previous Inventory Operation Snapshot
+    suspend fun restoreProductSnapshot(
+        ownerUid: String,
+        snapshot: InventoryUndoSnapshot
+    ): Result<Unit> {
+        val path = "workspaces/$ownerUid/products/${snapshot.productId}"
+        return try {
+            val uid = requireUserId(ownerUid)
+            val prodRef = workspaceRef(uid).collection("products").document(snapshot.productId)
+            if (snapshot.kind == InventoryUndoKind.DELETE_CREATED_PRODUCT) {
+                prodRef.delete().await()
+                return Result.success(Unit)
+            }
+            val validStatuses = setOf("IN_STOCK", "LOW_STOCK", "IN_TRANSIT", "ARRIVED")
+            val safeStock = snapshot.prevStockCount.coerceIn(0L, 100_000L)
+            val safeMin = snapshot.prevMinAlertThreshold.coerceIn(1L, 10_000L)
+            val safeLoss = snapshot.prevMonthlyLossCount.coerceIn(0L, 10_000L)
+            val safeStatus = if (snapshot.prevLogisticsStatus in validStatuses) {
+                snapshot.prevLogisticsStatus
+            } else if (safeStock <= safeMin) {
+                "LOW_STOCK"
+            } else {
+                "IN_STOCK"
+            }
+            prodRef.update(
+                mapOf(
+                    "stockCount" to safeStock,
+                    "monthlyLossCount" to safeLoss,
+                    "minAlertThreshold" to safeMin,
+                    "logisticsStatus" to safeStatus,
+                    "logisticsNote" to snapshot.prevLogisticsNote.ifBlank {
+                        "已回退误操作，恢复至操作前状态"
+                    }.take(160),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    // Admin Action: Manual Inventory Calibration & Misoperation Correction
+    suspend fun adjustProductInventory(
+        ownerUid: String,
+        product: BeautyProduct,
+        newStockCount: Long,
+        newMonthlyLossCount: Long,
+        newMinAlertThreshold: Long,
+        keepInTransit: Boolean,
+        reasonNote: String
+    ): Result<Unit> {
+        val path = "workspaces/$ownerUid/products/${product.id}"
+        return try {
+            val uid = requireUserId(ownerUid)
+            val safeStock = newStockCount.coerceIn(0L, 100_000L)
+            val safeLoss = newMonthlyLossCount.coerceIn(0L, 10_000L)
+            val safeMin = newMinAlertThreshold.coerceIn(1L, 10_000L)
+            val nextStatus = when {
+                keepInTransit -> "IN_TRANSIT"
+                safeStock <= safeMin -> "LOW_STOCK"
+                else -> "IN_STOCK"
+            }
+            val cleanReason = reasonNote.trim().ifBlank { "管理端手动盘点校准纠错" }
+            workspaceRef(uid).collection("products").document(product.id).update(
+                mapOf(
+                    "stockCount" to safeStock,
+                    "monthlyLossCount" to safeLoss,
+                    "minAlertThreshold" to safeMin,
+                    "logisticsStatus" to nextStatus,
+                    "logisticsNote" to "盘点修正：库存${safeStock}${product.unit} / 月损耗${safeLoss}${product.unit}（$cleanReason）".take(160),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
     // Admin Action: Create New Service Course Linked with Shared Device & Product Inventory
     suspend fun createServiceItem(
         ownerUid: String,
@@ -841,7 +1040,7 @@ class SalonRepository(
         }
     }
 
-    // Admin Action: Add New Beauty Product
+    // Admin Action: Add New Beauty Product (returns created document ID for undo support)
     suspend fun createBeautyProduct(
         ownerUid: String,
         name: String,
@@ -850,7 +1049,7 @@ class SalonRepository(
         stockCount: Long,
         minThreshold: Long,
         price: Long
-    ): Result<Unit> {
+    ): Result<String> {
         val path = "workspaces/$ownerUid/products"
         return try {
             val uid = requireUserId(ownerUid)
@@ -860,7 +1059,8 @@ class SalonRepository(
             val safeStock = stockCount.coerceIn(0L, 100000L)
             val safeMin = minThreshold.coerceIn(1L, 10000L)
             val ts = FieldValue.serverTimestamp()
-            workspaceRef(uid).collection("products").document().set(
+            val docRef = workspaceRef(uid).collection("products").document()
+            docRef.set(
                 mapOf(
                     "ownerUid" to uid,
                     "name" to cleanName.take(80),
@@ -880,7 +1080,7 @@ class SalonRepository(
                     "updatedAt" to ts
                 )
             ).await()
-            Result.success(Unit)
+            Result.success(docRef.id)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
