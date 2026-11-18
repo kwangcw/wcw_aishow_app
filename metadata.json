@@ -1,0 +1,6 @@
+{
+  "name": "爱秀美管家",
+  "description": "爱秀美容机构一站式预约与云端运营管理系统，支持客户端在线预约排期、会员积分档案，以及管理端跨店设备共享调度、产品库存预警与设备维保协同。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

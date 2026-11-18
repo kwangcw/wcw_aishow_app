@@ -1,0 +1,19 @@
+<resources>
+    <string name="app_name">爱秀美管家</string>
+    <string name="brand_subtitle">爱秀美容机构 · 双端云同步预约与智慧运营系统</string>
+    <string name="portal_client">客户端 · 预约</string>
+    <string name="portal_admin">管理端 · 运营</string>
+    <string name="sign_in_google">使用 Google 账号登录进入系统</string>
+    <string name="sign_in_subtitle">登录后自动开启云端实时数据库同步，可在顶部随时切换「客户端」与「管理端」进行双向互动测试。</string>
+    <string name="sign_out">退出登录</string>
+    <string name="reset_demo_data">重置初始演示数据</string>
+    <string name="hero_banner_desc">爱秀美容机构奢雅空间横幅</string>
+    <string name="esthetician_avatar_desc">美容师形象照</string>
+    <string name="tab_client_book">在线预约</string>
+    <string name="tab_client_staff">美容师</string>
+    <string name="tab_client_member">会员与积分</string>
+    <string name="tab_admin_overview">排期与总览</string>
+    <string name="tab_admin_devices">设备共享</string>
+    <string name="tab_admin_inventory">库存物流</string>
+    <string name="tab_admin_members">用户档案</string>
+</resources>

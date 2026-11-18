@@ -1,0 +1,467 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Default-Deny Catch-All
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core Primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(ownerUid) {
+      return isSignedIn() && request.auth.uid == ownerUid;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidBoundedStringList(arr, maxItems, maxElemLen) {
+      return arr is list &&
+             arr.size() <= maxItems &&
+             (arr.size() == 0 || (arr[0] is string && arr[0].size() >= 1 && arr[0].size() <= maxElemLen));
+    }
+
+    function hasValidTimestampsOnCreate(data) {
+      return data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function hasValidTimestampsOnUpdate(data, prev) {
+      return data.createdAt == prev.createdAt &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // 1. WorkspaceMeta Validation Blueprint
+    function isValidWorkspaceMeta(data) {
+      return data.keys().hasAll(['ownerUid', 'brandName', 'currentBranch', 'seeded', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['ownerUid', 'brandName', 'currentBranch', 'seeded', 'createdAt', 'updatedAt']) &&
+             isSignedIn() && data.ownerUid == request.auth.uid &&
+             isValidString(data.brandName, 1, 60) &&
+             isValidString(data.currentBranch, 1, 60) &&
+             data.seeded is bool;
+    }
+
+    // 2. ServiceItem Validation Blueprint
+    function isValidServiceItem(data) {
+      return data.keys().hasAll([
+               'ownerUid', 'name', 'category', 'description', 'durationMinutes', 'price',
+               'pointsReward', 'pointsRedeemCost', 'requiredDeviceKey', 'requiredDeviceName',
+               'requiredProductKey', 'requiredProductName', 'productDosage', 'scheduleSlots',
+               'activeStatus', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'ownerUid', 'name', 'category', 'description', 'durationMinutes', 'price',
+               'pointsReward', 'pointsRedeemCost', 'requiredDeviceKey', 'requiredDeviceName',
+               'requiredProductKey', 'requiredProductName', 'productDosage', 'scheduleSlots',
+               'activeStatus', 'createdAt', 'updatedAt'
+             ]) &&
+             isSignedIn() && data.ownerUid == request.auth.uid &&
+             isValidString(data.name, 1, 60) &&
+             isValidString(data.category, 1, 40) &&
+             isValidString(data.description, 1, 300) &&
+             data.durationMinutes is int && data.durationMinutes >= 15 && data.durationMinutes <= 240 &&
+             data.price is int && data.price >= 1 && data.price <= 50000 &&
+             data.pointsReward is int && data.pointsReward >= 0 && data.pointsReward <= 50000 &&
+             data.pointsRedeemCost is int && data.pointsRedeemCost >= 0 && data.pointsRedeemCost <= 100000 &&
+             isValidString(data.requiredDeviceKey, 0, 80) &&
+             isValidString(data.requiredDeviceName, 0, 80) &&
+             isValidString(data.requiredProductKey, 0, 80) &&
+             isValidString(data.requiredProductName, 0, 80) &&
+             data.productDosage is int && data.productDosage >= 0 && data.productDosage <= 20 &&
+             isValidBoundedStringList(data.scheduleSlots, 12, 30) &&
+             data.activeStatus is bool;
+    }
+
+    // 3. Esthetician Validation Blueprint
+    function isValidEsthetician(data) {
+      return data.keys().hasAll([
+               'ownerUid', 'name', 'title', 'branchName', 'yearsExperience', 'ratingHundredths',
+               'reviewCount', 'specialties', 'bio', 'avatarKey', 'availableSlots', 'activeStatus',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'ownerUid', 'name', 'title', 'branchName', 'yearsExperience', 'ratingHundredths',
+               'reviewCount', 'specialties', 'bio', 'avatarKey', 'availableSlots', 'activeStatus',
+               'createdAt', 'updatedAt'
+             ]) &&
+             isSignedIn() && data.ownerUid == request.auth.uid &&
+             isValidString(data.name, 1, 40) &&
+             isValidString(data.title, 1, 60) &&
+             isValidString(data.branchName, 1, 60) &&
+             data.yearsExperience is int && data.yearsExperience >= 1 && data.yearsExperience <= 40 &&
+             data.ratingHundredths is int && data.ratingHundredths >= 100 && data.ratingHundredths <= 500 &&
+             data.reviewCount is int && data.reviewCount >= 0 && data.reviewCount <= 100000 &&
+             isValidBoundedStringList(data.specialties, 8, 40) &&
+             isValidString(data.bio, 1, 300) &&
+             isValidString(data.avatarKey, 1, 40) &&
+             isValidBoundedStringList(data.availableSlots, 12, 30) &&
+             data.activeStatus is bool;
+    }
+
+    // 4. BeautyDevice Validation Blueprint
+    function isValidBeautyDevice(data) {
+      return data.keys().hasAll([
+               'ownerUid', 'name', 'modelCode', 'homeBranch', 'currentBranch', 'sharedEnabled',
+               'status', 'usageHours', 'maintenanceCycleHours', 'nextMaintenanceDate',
+               'currentBookingInfo', 'lastMaintenanceNote', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'ownerUid', 'name', 'modelCode', 'homeBranch', 'currentBranch', 'sharedEnabled',
+               'status', 'usageHours', 'maintenanceCycleHours', 'nextMaintenanceDate',
+               'currentBookingInfo', 'lastMaintenanceNote', 'createdAt', 'updatedAt'
+             ]) &&
+             isSignedIn() && data.ownerUid == request.auth.uid &&
+             isValidString(data.name, 1, 80) &&
+             isValidString(data.modelCode, 1, 40) &&
+             isValidString(data.homeBranch, 1, 60) &&
+             isValidString(data.currentBranch, 1, 60) &&
+             data.sharedEnabled is bool &&
+             data.status in ['AVAILABLE', 'RESERVED', 'IN_USE', 'SHARED_OUT', 'MAINTENANCE'] &&
+             data.usageHours is int && data.usageHours >= 0 && data.usageHours <= 50000 &&
+             data.maintenanceCycleHours is int && data.maintenanceCycleHours >= 10 && data.maintenanceCycleHours <= 5000 &&
+             isValidString(data.nextMaintenanceDate, 1, 30) &&
+             isValidString(data.currentBookingInfo, 0, 160) &&
+             isValidString(data.lastMaintenanceNote, 0, 200);
+    }
+
+    // 5. BeautyProduct Validation Blueprint
+    function isValidBeautyProduct(data) {
+      return data.keys().hasAll([
+               'ownerUid', 'name', 'skuCode', 'category', 'unit', 'stockCount',
+               'minAlertThreshold', 'monthlyLossCount', 'lossAlertThreshold', 'price',
+               'redeemPoints', 'logisticsStatus', 'logisticsNote', 'branchName',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'ownerUid', 'name', 'skuCode', 'category', 'unit', 'stockCount',
+               'minAlertThreshold', 'monthlyLossCount', 'lossAlertThreshold', 'price',
+               'redeemPoints', 'logisticsStatus', 'logisticsNote', 'branchName',
+               'createdAt', 'updatedAt'
+             ]) &&
+             isSignedIn() && data.ownerUid == request.auth.uid &&
+             isValidString(data.name, 1, 80) &&
+             isValidString(data.skuCode, 1, 40) &&
+             isValidString(data.category, 1, 40) &&
+             isValidString(data.unit, 1, 20) &&
+             data.stockCount is int && data.stockCount >= 0 && data.stockCount <= 100000 &&
+             data.minAlertThreshold is int && data.minAlertThreshold >= 1 && data.minAlertThreshold <= 10000 &&
+             data.monthlyLossCount is int && data.monthlyLossCount >= 0 && data.monthlyLossCount <= 10000 &&
+             data.lossAlertThreshold is int && data.lossAlertThreshold >= 1 && data.lossAlertThreshold <= 1000 &&
+             data.price is int && data.price >= 1 && data.price <= 50000 &&
+             data.redeemPoints is int && data.redeemPoints >= 50 && data.redeemPoints <= 100000 &&
+             data.logisticsStatus in ['IN_STOCK', 'LOW_STOCK', 'IN_TRANSIT', 'ARRIVED'] &&
+             isValidString(data.logisticsNote, 0, 160) &&
+             isValidString(data.branchName, 1, 60);
+    }
+
+    // 6. MemberProfile Validation Blueprint
+    function isValidMemberProfile(data) {
+      return data.keys().hasAll([
+               'ownerUid', 'memberName', 'phoneMasked', 'tierName', 'skinAndCareTags',
+               'pointsBalance', 'totalSpent', 'visitCount', 'selfProfile', 'notes',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'ownerUid', 'memberName', 'phoneMasked', 'tierName', 'skinAndCareTags',
+               'pointsBalance', 'totalSpent', 'visitCount', 'selfProfile', 'notes',
+               'createdAt', 'updatedAt'
+             ]) &&
+             isSignedIn() && data.ownerUid == request.auth.uid &&
+             isValidString(data.memberName, 1, 60) &&
+             isValidString(data.phoneMasked, 0, 30) &&
+             data.tierName in ['玫瑰金卡', '璀璨钻卡', '黑金至尊'] &&
+             isValidString(data.skinAndCareTags, 0, 160) &&
+             data.pointsBalance is int && data.pointsBalance >= 0 && data.pointsBalance <= 10000000 &&
+             data.totalSpent is int && data.totalSpent >= 0 && data.totalSpent <= 100000000 &&
+             data.visitCount is int && data.visitCount >= 0 && data.visitCount <= 100000 &&
+             data.selfProfile is bool &&
+             isValidString(data.notes, 0, 240);
+    }
+
+    // 7. Appointment Validation Blueprint
+    function isValidAppointment(data) {
+      return data.keys().hasAll([
+               'ownerUid', 'memberId', 'memberName', 'serviceId', 'serviceName',
+               'estheticianId', 'estheticianName', 'branchName', 'appointmentDate',
+               'timeSlot', 'linkedDeviceKey', 'linkedDeviceName', 'linkedProductKey',
+               'linkedProductName', 'productDosage', 'pricePaid', 'pointsUsed',
+               'pointsEarned', 'status', 'userRating', 'careNotes', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'ownerUid', 'memberId', 'memberName', 'serviceId', 'serviceName',
+               'estheticianId', 'estheticianName', 'branchName', 'appointmentDate',
+               'timeSlot', 'linkedDeviceKey', 'linkedDeviceName', 'linkedProductKey',
+               'linkedProductName', 'productDosage', 'pricePaid', 'pointsUsed',
+               'pointsEarned', 'status', 'userRating', 'careNotes', 'createdAt', 'updatedAt'
+             ]) &&
+             isSignedIn() && data.ownerUid == request.auth.uid &&
+             isValidString(data.memberId, 1, 80) &&
+             isValidString(data.memberName, 1, 60) &&
+             isValidString(data.serviceId, 1, 80) &&
+             isValidString(data.serviceName, 1, 60) &&
+             isValidString(data.estheticianId, 1, 80) &&
+             isValidString(data.estheticianName, 1, 40) &&
+             isValidString(data.branchName, 1, 60) &&
+             isValidString(data.appointmentDate, 1, 20) &&
+             isValidString(data.timeSlot, 1, 20) &&
+             isValidString(data.linkedDeviceKey, 0, 80) &&
+             isValidString(data.linkedDeviceName, 0, 80) &&
+             isValidString(data.linkedProductKey, 0, 80) &&
+             isValidString(data.linkedProductName, 0, 80) &&
+             data.productDosage is int && data.productDosage >= 0 && data.productDosage <= 20 &&
+             data.pricePaid is int && data.pricePaid >= 0 && data.pricePaid <= 50000 &&
+             data.pointsUsed is int && data.pointsUsed >= 0 && data.pointsUsed <= 100000 &&
+             data.pointsEarned is int && data.pointsEarned >= 0 && data.pointsEarned <= 50000 &&
+             data.status in ['PENDING', 'CONFIRMED', 'COMPLETED', 'CANCELLED'] &&
+             data.userRating is int && data.userRating >= 0 && data.userRating <= 5 &&
+             isValidString(data.careNotes, 0, 240);
+    }
+
+    // 8. DeviceScheduleLog Validation Blueprint
+    function isValidDeviceScheduleLog(data) {
+      return data.keys().hasAll([
+               'ownerUid', 'deviceId', 'deviceName', 'actionType', 'fromBranch',
+               'toBranch', 'operatorNote', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'ownerUid', 'deviceId', 'deviceName', 'actionType', 'fromBranch',
+               'toBranch', 'operatorNote', 'createdAt', 'updatedAt'
+             ]) &&
+             isSignedIn() && data.ownerUid == request.auth.uid &&
+             isValidString(data.deviceId, 1, 80) &&
+             isValidString(data.deviceName, 1, 80) &&
+             data.actionType in ['BOOKING_SYNC', 'CROSS_STORE_SHARE', 'RETURN_HOME', 'MAINTENANCE_DONE'] &&
+             isValidString(data.fromBranch, 1, 60) &&
+             isValidString(data.toBranch, 1, 60) &&
+             isValidString(data.operatorNote, 1, 200);
+    }
+
+    // Workspace Root Rules
+    match /workspaces/{ownerUid} {
+      allow get: if isOwner(ownerUid) && isValidId(ownerUid);
+      allow list: if false;
+
+      allow create: if isOwner(ownerUid) &&
+                       isValidId(ownerUid) &&
+                       isValidWorkspaceMeta(incoming()) &&
+                       hasValidTimestampsOnCreate(incoming());
+
+      allow update: if isValidWorkspaceMeta(incoming()) &&
+                       isOwner(ownerUid) &&
+                       isValidId(ownerUid) &&
+                       incoming().ownerUid == existing().ownerUid &&
+                       hasValidTimestampsOnUpdate(incoming(), existing()) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['brandName', 'currentBranch', 'seeded', 'updatedAt']);
+
+      allow delete: if isOwner(ownerUid) && isValidId(ownerUid);
+
+      // Subcollection 1: Services
+      match /services/{serviceId} {
+        allow get: if isOwner(ownerUid) && isValidId(ownerUid) && isValidId(serviceId);
+        allow list: if isOwner(ownerUid);
+
+        allow create: if isOwner(ownerUid) &&
+                         isValidId(ownerUid) &&
+                         isValidId(serviceId) &&
+                         isValidServiceItem(incoming()) &&
+                         hasValidTimestampsOnCreate(incoming());
+
+        allow update: if isValidServiceItem(incoming()) &&
+                         isOwner(ownerUid) &&
+                         isValidId(ownerUid) &&
+                         isValidId(serviceId) &&
+                         incoming().ownerUid == existing().ownerUid &&
+                         hasValidTimestampsOnUpdate(incoming(), existing()) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'name', 'category', 'description', 'durationMinutes', 'price',
+                           'pointsReward', 'pointsRedeemCost', 'requiredDeviceKey', 'requiredDeviceName',
+                           'requiredProductKey', 'requiredProductName', 'productDosage', 'scheduleSlots',
+                           'activeStatus', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(ownerUid) && isValidId(ownerUid) && isValidId(serviceId);
+      }
+
+      // Subcollection 2: Estheticians
+      match /estheticians/{estheticianId} {
+        allow get: if isOwner(ownerUid) && isValidId(ownerUid) && isValidId(estheticianId);
+        allow list: if isOwner(ownerUid);
+
+        allow create: if isOwner(ownerUid) &&
+                         isValidId(ownerUid) &&
+                         isValidId(estheticianId) &&
+                         isValidEsthetician(incoming()) &&
+                         hasValidTimestampsOnCreate(incoming());
+
+        allow update: if isValidEsthetician(incoming()) &&
+                         isOwner(ownerUid) &&
+                         isValidId(ownerUid) &&
+                         isValidId(estheticianId) &&
+                         incoming().ownerUid == existing().ownerUid &&
+                         hasValidTimestampsOnUpdate(incoming(), existing()) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'name', 'title', 'branchName', 'yearsExperience', 'ratingHundredths',
+                           'reviewCount', 'specialties', 'bio', 'avatarKey', 'availableSlots',
+                           'activeStatus', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(ownerUid) && isValidId(ownerUid) && isValidId(estheticianId);
+      }
+
+      // Subcollection 3: Shared Beauty Devices
+      match /devices/{deviceId} {
+        allow get: if isOwner(ownerUid) && isValidId(ownerUid) && isValidId(deviceId);
+        allow list: if isOwner(ownerUid);
+
+        allow create: if isOwner(ownerUid) &&
+                         isValidId(ownerUid) &&
+                         isValidId(deviceId) &&
+                         isValidBeautyDevice(incoming()) &&
+                         hasValidTimestampsOnCreate(incoming());
+
+        allow update: if isValidBeautyDevice(incoming()) &&
+                         isOwner(ownerUid) &&
+                         isValidId(ownerUid) &&
+                         isValidId(deviceId) &&
+                         incoming().ownerUid == existing().ownerUid &&
+                         incoming().modelCode == existing().modelCode &&
+                         incoming().homeBranch == existing().homeBranch &&
+                         hasValidTimestampsOnUpdate(incoming(), existing()) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'name', 'currentBranch', 'sharedEnabled', 'status', 'usageHours',
+                           'maintenanceCycleHours', 'nextMaintenanceDate', 'currentBookingInfo',
+                           'lastMaintenanceNote', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(ownerUid) && isValidId(ownerUid) && isValidId(deviceId);
+      }
+
+      // Subcollection 4: Beauty Products Inventory & Logistics
+      match /products/{productId} {
+        allow get: if isOwner(ownerUid) && isValidId(ownerUid) && isValidId(productId);
+        allow list: if isOwner(ownerUid);
+
+        allow create: if isOwner(ownerUid) &&
+                         isValidId(ownerUid) &&
+                         isValidId(productId) &&
+                         isValidBeautyProduct(incoming()) &&
+                         hasValidTimestampsOnCreate(incoming());
+
+        allow update: if isValidBeautyProduct(incoming()) &&
+                         isOwner(ownerUid) &&
+                         isValidId(ownerUid) &&
+                         isValidId(productId) &&
+                         incoming().ownerUid == existing().ownerUid &&
+                         incoming().skuCode == existing().skuCode &&
+                         incoming().unit == existing().unit &&
+                         hasValidTimestampsOnUpdate(incoming(), existing()) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'name', 'category', 'stockCount', 'minAlertThreshold', 'monthlyLossCount',
+                           'lossAlertThreshold', 'price', 'redeemPoints', 'logisticsStatus',
+                           'logisticsNote', 'branchName', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(ownerUid) && isValidId(ownerUid) && isValidId(productId);
+      }
+
+      // Subcollection 5: Member Profiles & Points
+      match /members/{memberId} {
+        allow get: if isOwner(ownerUid) && isValidId(ownerUid) && isValidId(memberId);
+        allow list: if isOwner(ownerUid);
+
+        allow create: if isOwner(ownerUid) &&
+                         isValidId(ownerUid) &&
+                         isValidId(memberId) &&
+                         isValidMemberProfile(incoming()) &&
+                         hasValidTimestampsOnCreate(incoming());
+
+        allow update: if isValidMemberProfile(incoming()) &&
+                         isOwner(ownerUid) &&
+                         isValidId(ownerUid) &&
+                         isValidId(memberId) &&
+                         incoming().ownerUid == existing().ownerUid &&
+                         incoming().selfProfile == existing().selfProfile &&
+                         hasValidTimestampsOnUpdate(incoming(), existing()) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'memberName', 'phoneMasked', 'tierName', 'skinAndCareTags',
+                           'pointsBalance', 'totalSpent', 'visitCount', 'notes', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(ownerUid) && isValidId(ownerUid) && isValidId(memberId);
+      }
+
+      // Subcollection 6: Appointments (with Action-Based Updates & Terminal State Locking)
+      match /appointments/{appointmentId} {
+        allow get: if isOwner(ownerUid) && isValidId(ownerUid) && isValidId(appointmentId);
+        allow list: if isOwner(ownerUid);
+
+        allow create: if isOwner(ownerUid) &&
+                         isValidId(ownerUid) &&
+                         isValidId(appointmentId) &&
+                         isValidAppointment(incoming()) &&
+                         hasValidTimestampsOnCreate(incoming());
+
+        allow update: if isValidAppointment(incoming()) &&
+                         isOwner(ownerUid) &&
+                         isValidId(ownerUid) &&
+                         isValidId(appointmentId) &&
+                         incoming().ownerUid == existing().ownerUid &&
+                         incoming().memberId == existing().memberId &&
+                         incoming().serviceId == existing().serviceId &&
+                         incoming().estheticianId == existing().estheticianId &&
+                         hasValidTimestampsOnUpdate(incoming(), existing()) &&
+                         (
+                           // Action 1: Confirm, Complete, Reschedule, or Cancel while non-terminal
+                           (existing().status in ['PENDING', 'CONFIRMED'] &&
+                            incoming().diff(existing()).affectedKeys().hasOnly([
+                              'status', 'careNotes', 'appointmentDate', 'timeSlot', 'updatedAt'
+                            ])) ||
+                           // Action 2: Client rates completed session once (Terminal State Locking)
+                           (existing().status == 'COMPLETED' &&
+                            existing().userRating == 0 &&
+                            incoming().status == 'COMPLETED' &&
+                            incoming().userRating >= 1 &&
+                            incoming().userRating <= 5 &&
+                            incoming().diff(existing()).affectedKeys().hasOnly([
+                              'userRating', 'careNotes', 'updatedAt'
+                            ]))
+                         );
+
+        allow delete: if isOwner(ownerUid) && isValidId(ownerUid) && isValidId(appointmentId);
+      }
+
+      // Subcollection 7: Immutable Device Schedule & Sharing Logs
+      match /deviceLogs/{logId} {
+        allow get: if isOwner(ownerUid) && isValidId(ownerUid) && isValidId(logId);
+        allow list: if isOwner(ownerUid);
+
+        allow create: if isOwner(ownerUid) &&
+                         isValidId(ownerUid) &&
+                         isValidId(logId) &&
+                         isValidDeviceScheduleLog(incoming()) &&
+                         hasValidTimestampsOnCreate(incoming());
+
+        allow update: if false;
+        allow delete: if isOwner(ownerUid) && isValidId(ownerUid) && isValidId(logId);
+      }
+    }
+  }
+}

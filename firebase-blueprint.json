@@ -1,0 +1,244 @@
+{
+  "entities": {
+    "WorkspaceMeta": {
+      "title": "WorkspaceMeta",
+      "description": "Root tenant metadata for an AiXiu beauty salon cloud workspace.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "description": "Authenticated owner UID." },
+        "brandName": { "type": "string", "description": "Beauty group name, e.g. 爱秀美业." },
+        "currentBranch": { "type": "string", "description": "Primary active salon branch." },
+        "seeded": { "type": "boolean", "description": "Whether initial sample catalog has been seeded." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+      },
+      "required": ["ownerUid", "brandName", "currentBranch", "seeded", "createdAt", "updatedAt"]
+    },
+    "ServiceItem": {
+      "title": "ServiceItem",
+      "description": "Beauty treatment project linked with scheduling slots, shared equipment, and consumable inventory.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "name": { "type": "string" },
+        "category": { "type": "string" },
+        "description": { "type": "string" },
+        "durationMinutes": { "type": "integer" },
+        "price": { "type": "integer" },
+        "pointsReward": { "type": "integer" },
+        "pointsRedeemCost": { "type": "integer" },
+        "requiredDeviceKey": { "type": "string" },
+        "requiredDeviceName": { "type": "string" },
+        "requiredProductKey": { "type": "string" },
+        "requiredProductName": { "type": "string" },
+        "productDosage": { "type": "integer" },
+        "scheduleSlots": { "type": "string", "description": "Bounded list of time slot strings (<= 12)." },
+        "activeStatus": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+      },
+      "required": [
+        "ownerUid", "name", "category", "description", "durationMinutes", "price",
+        "pointsReward", "pointsRedeemCost", "requiredDeviceKey", "requiredDeviceName",
+        "requiredProductKey", "requiredProductName", "productDosage", "scheduleSlots",
+        "activeStatus", "createdAt", "updatedAt"
+      ]
+    },
+    "Esthetician": {
+      "title": "Esthetician",
+      "description": "Beauty therapist profile with rating, review count, specialties, and schedule slots.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "name": { "type": "string" },
+        "title": { "type": "string" },
+        "branchName": { "type": "string" },
+        "yearsExperience": { "type": "integer" },
+        "ratingHundredths": { "type": "integer", "description": "Rating scaled by 100 (100..500)." },
+        "reviewCount": { "type": "integer" },
+        "specialties": { "type": "string", "description": "Bounded list of specialty strings (<= 8)." },
+        "bio": { "type": "string" },
+        "avatarKey": { "type": "string" },
+        "availableSlots": { "type": "string", "description": "Bounded list of available time slots (<= 12)." },
+        "activeStatus": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+      },
+      "required": [
+        "ownerUid", "name", "title", "branchName", "yearsExperience", "ratingHundredths",
+        "reviewCount", "specialties", "bio", "avatarKey", "availableSlots", "activeStatus",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "BeautyDevice": {
+      "title": "BeautyDevice",
+      "description": "Shared beauty equipment across branches with booking status sync and periodic maintenance tracking.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "name": { "type": "string" },
+        "modelCode": { "type": "string" },
+        "homeBranch": { "type": "string" },
+        "currentBranch": { "type": "string" },
+        "sharedEnabled": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["AVAILABLE", "RESERVED", "IN_USE", "SHARED_OUT", "MAINTENANCE"] },
+        "usageHours": { "type": "integer" },
+        "maintenanceCycleHours": { "type": "integer" },
+        "nextMaintenanceDate": { "type": "string" },
+        "currentBookingInfo": { "type": "string" },
+        "lastMaintenanceNote": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+      },
+      "required": [
+        "ownerUid", "name", "modelCode", "homeBranch", "currentBranch", "sharedEnabled",
+        "status", "usageHours", "maintenanceCycleHours", "nextMaintenanceDate",
+        "currentBookingInfo", "lastMaintenanceNote", "createdAt", "updatedAt"
+      ]
+    },
+    "BeautyProduct": {
+      "title": "BeautyProduct",
+      "description": "Beauty product inventory with cross-branch logistics status and shrinkage/low-stock alerts.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "name": { "type": "string" },
+        "skuCode": { "type": "string" },
+        "category": { "type": "string" },
+        "unit": { "type": "string" },
+        "stockCount": { "type": "integer" },
+        "minAlertThreshold": { "type": "integer" },
+        "monthlyLossCount": { "type": "integer" },
+        "lossAlertThreshold": { "type": "integer" },
+        "price": { "type": "integer" },
+        "redeemPoints": { "type": "integer" },
+        "logisticsStatus": { "type": "string", "enum": ["IN_STOCK", "LOW_STOCK", "IN_TRANSIT", "ARRIVED"] },
+        "logisticsNote": { "type": "string" },
+        "branchName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+      },
+      "required": [
+        "ownerUid", "name", "skuCode", "category", "unit", "stockCount",
+        "minAlertThreshold", "monthlyLossCount", "lossAlertThreshold", "price",
+        "redeemPoints", "logisticsStatus", "logisticsNote", "branchName",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "MemberProfile": {
+      "title": "MemberProfile",
+      "description": "Client member dossier tracking skin preferences, cumulative spending, visit count, and reward points.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "memberName": { "type": "string" },
+        "phoneMasked": { "type": "string" },
+        "tierName": { "type": "string", "enum": ["玫瑰金卡", "璀璨钻卡", "黑金至尊"] },
+        "skinAndCareTags": { "type": "string" },
+        "pointsBalance": { "type": "integer" },
+        "totalSpent": { "type": "integer" },
+        "visitCount": { "type": "integer" },
+        "selfProfile": { "type": "boolean" },
+        "notes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+      },
+      "required": [
+        "ownerUid", "memberName", "phoneMasked", "tierName", "skinAndCareTags",
+        "pointsBalance", "totalSpent", "visitCount", "selfProfile", "notes",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "Appointment": {
+      "title": "Appointment",
+      "description": "Online service appointment linking member, esthetician, shared beauty device, product consumption, and points.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "memberId": { "type": "string" },
+        "memberName": { "type": "string" },
+        "serviceId": { "type": "string" },
+        "serviceName": { "type": "string" },
+        "estheticianId": { "type": "string" },
+        "estheticianName": { "type": "string" },
+        "branchName": { "type": "string" },
+        "appointmentDate": { "type": "string" },
+        "timeSlot": { "type": "string" },
+        "linkedDeviceKey": { "type": "string" },
+        "linkedDeviceName": { "type": "string" },
+        "linkedProductKey": { "type": "string" },
+        "linkedProductName": { "type": "string" },
+        "productDosage": { "type": "integer" },
+        "pricePaid": { "type": "integer" },
+        "pointsUsed": { "type": "integer" },
+        "pointsEarned": { "type": "integer" },
+        "status": { "type": "string", "enum": ["PENDING", "CONFIRMED", "COMPLETED", "CANCELLED"] },
+        "userRating": { "type": "integer" },
+        "careNotes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+      },
+      "required": [
+        "ownerUid", "memberId", "memberName", "serviceId", "serviceName",
+        "estheticianId", "estheticianName", "branchName", "appointmentDate",
+        "timeSlot", "linkedDeviceKey", "linkedDeviceName", "linkedProductKey",
+        "linkedProductName", "productDosage", "pricePaid", "pointsUsed",
+        "pointsEarned", "status", "userRating", "careNotes", "createdAt", "updatedAt"
+      ]
+    },
+    "DeviceScheduleLog": {
+      "title": "DeviceScheduleLog",
+      "description": "Immutable schedule, cross-salon sharing transfer, and maintenance audit record for beauty devices.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "deviceId": { "type": "string" },
+        "deviceName": { "type": "string" },
+        "actionType": { "type": "string", "enum": ["BOOKING_SYNC", "CROSS_STORE_SHARE", "RETURN_HOME", "MAINTENANCE_DONE"] },
+        "fromBranch": { "type": "string" },
+        "toBranch": { "type": "string" },
+        "operatorNote": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+      },
+      "required": [
+        "ownerUid", "deviceId", "deviceName", "actionType", "fromBranch",
+        "toBranch", "operatorNote", "createdAt", "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/workspaces/{ownerUid}": {
+      "schema": { "$ref": "#/entities/WorkspaceMeta" },
+      "description": "Per-user isolated beauty salon cloud workspace metadata."
+    },
+    "/workspaces/{ownerUid}/services/{serviceId}": {
+      "schema": { "$ref": "#/entities/ServiceItem" },
+      "description": "Beauty treatment projects and linked equipment/consumables."
+    },
+    "/workspaces/{ownerUid}/estheticians/{estheticianId}": {
+      "schema": { "$ref": "#/entities/Esthetician" },
+      "description": "Estheticians catalog with ratings and specialties."
+    },
+    "/workspaces/{ownerUid}/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/BeautyDevice" },
+      "description": "Shared beauty devices with real-time status and maintenance alerts."
+    },
+    "/workspaces/{ownerUid}/products/{productId}": {
+      "schema": { "$ref": "#/entities/BeautyProduct" },
+      "description": "Salon skincare products inventory, logistics, and shrinkage tracking."
+    },
+    "/workspaces/{ownerUid}/members/{memberId}": {
+      "schema": { "$ref": "#/entities/MemberProfile" },
+      "description": "Client member dossiers, consumption totals, and reward points."
+    },
+    "/workspaces/{ownerUid}/appointments/{appointmentId}": {
+      "schema": { "$ref": "#/entities/Appointment" },
+      "description": "Service bookings, equipment sync records, and consumption history."
+    },
+    "/workspaces/{ownerUid}/deviceLogs/{logId}": {
+      "schema": { "$ref": "#/entities/DeviceScheduleLog" },
+      "description": "Immutable cross-branch device transfer and maintenance logs."
+    }
+  }
+}
